@@ -47,7 +47,7 @@ exports.handler = async (event, _context) => {
       priority = 'default',
       tags = [],
       topic = DEFAULT_TOPIC,
-      clickUrl = 'https://controlroomadmin.netlify.app'
+      clickUrl = 'https://controlroomnazzydee.netlify.app'
     } = payload;
 
     if (!message && !title) {

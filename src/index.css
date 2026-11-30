@@ -689,6 +689,12 @@ button {
   border: 1px solid rgba(255,255,255,0.08);
 }
 
+/* Second filter row (message type pills under the status pills) */
+.type-filters {
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+}
+
 /* Feed items */
 .feed-list {
   display: flex;

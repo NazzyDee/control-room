@@ -78,6 +78,7 @@ function playNotificationChime() {
 function App() {
   const [activeTab, setActiveTab] = useState('⚡ Action Center');
   const [activeFilter, setActiveFilter] = useState('all'); // all, unresolved, in_progress, resolved, unresolved_bugs, new_today
+  const [typeFilter, setTypeFilter] = useState('all'); // all, bug, streaming_issue, feature_request, support, other
   const [selectedItem, setSelectedItem] = useState(null);
   const [feedbackData, setFeedbackData] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -262,22 +263,10 @@ function App() {
           });
         }
 
-        // 2. Mobile push notification via ntfy.sh (Zero App Store needed)
-        if (ntfyConfig.enabled && ntfyConfig.topic) {
-          newItems.forEach((item) => {
-            const sender = item.user || item.sender || item.email || 'Anonymous';
-            const bodySnippet = item.message || item.subject || 'New message in Control Room';
-            sendNtfyNotification({
-              topic: ntfyConfig.topic,
-              server: ntfyConfig.server,
-              title: `📩 ${item.app || 'New Feedback'} Message`,
-              message: `${sender}: ${bodySnippet}`,
-              app: item.app,
-              priority: item.priority || 'normal',
-              clickUrl: window.location.origin
-            }).catch(console.error);
-          });
-        }
+        // Phone push alerts are now sent server-side by the scheduled
+        // checkNewMessages Netlify function, so the dashboard no longer
+        // sends its own copy (avoids a double alert for the same message).
+        // The in-tab chime and PWA notification above still fire here.
       }
 
       initialFeedbackLoadRef.current = false;
@@ -771,6 +760,7 @@ function App() {
           return (item.ticket.app && item.ticket.app.toLowerCase().includes(q)) ||
                  (item.ticket.message && item.ticket.message.toLowerCase().includes(q)) ||
                  (item.ticket.user && item.ticket.user.toLowerCase().includes(q)) ||
+                 (item.ticket.id && item.ticket.id.toLowerCase().includes(q)) ||
                  (item.ticket.type && item.ticket.type.toLowerCase().includes(q));
         }
         return false;
@@ -846,6 +836,16 @@ function App() {
       }
     }
 
+    // 2b. Filter by Type
+    if (typeFilter !== 'all') {
+      if (typeFilter === 'other') {
+        const knownTypes = ['bug', 'streaming_issue', 'feature_request', 'support'];
+        data = data.filter(item => !knownTypes.includes((item.type || '').toLowerCase()));
+      } else {
+        data = data.filter(item => (item.type || '').toLowerCase() === typeFilter);
+      }
+    }
+
     // 3. Filter by Search Query
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim();
@@ -855,12 +855,13 @@ function App() {
         (item.user && item.user.toLowerCase().includes(q)) ||
         (item.type && item.type.toLowerCase().includes(q)) ||
         (item.status && item.status.toLowerCase().includes(q)) ||
-        (item.priority && item.priority.toLowerCase().includes(q))
+        (item.priority && item.priority.toLowerCase().includes(q)) ||
+        (item.id && item.id.toLowerCase().includes(q))
       );
     }
     
     return data;
-  }, [activeFilter, activeTab, feedbackData, searchQuery]);
+  }, [activeFilter, typeFilter, activeTab, feedbackData, searchQuery]);
 
   // Stats derived from live data
   const stats = useMemo(() => {
@@ -1295,7 +1296,7 @@ function App() {
             <span className="search-icon">🔍</span>
             <input 
               type="text" 
-              placeholder="Search incoming messages, senders, apps..." 
+              placeholder="Search messages, senders, apps, or ticket ID..." 
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="search-input" 
@@ -2745,7 +2746,7 @@ function App() {
             <div className="activity-section animate-fade-in" style={{ animationDelay: '0.15s' }}>
               <div className="section-header">
                 <div>
-                  <h2>Incoming Messages & Feed ({filteredData.length})</h2>
+                  <h2>Incoming Messages & Feed ({filteredData.length}{filteredData.length !== stats.totalIssues ? ` of ${stats.totalIssues}` : ''})</h2>
                   <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
                     Live user feedback, bug reports, and inquiries. Click any item to reply directly and update ticket state.
                   </p>
@@ -2768,6 +2769,33 @@ function App() {
                     onClick={() => setActiveFilter('resolved')}
                   >Resolved</button>
                 </div>
+              </div>
+
+              <div className="filters type-filters">
+                <button
+                  className={`filter-btn ${typeFilter === 'all' ? 'active' : ''}`}
+                  onClick={() => setTypeFilter('all')}
+                >All Types</button>
+                <button
+                  className={`filter-btn ${typeFilter === 'bug' ? 'active' : ''}`}
+                  onClick={() => setTypeFilter('bug')}
+                >Bugs</button>
+                <button
+                  className={`filter-btn ${typeFilter === 'streaming_issue' ? 'active' : ''}`}
+                  onClick={() => setTypeFilter('streaming_issue')}
+                >Streaming</button>
+                <button
+                  className={`filter-btn ${typeFilter === 'feature_request' ? 'active' : ''}`}
+                  onClick={() => setTypeFilter('feature_request')}
+                >Requests</button>
+                <button
+                  className={`filter-btn ${typeFilter === 'support' ? 'active' : ''}`}
+                  onClick={() => setTypeFilter('support')}
+                >Support</button>
+                <button
+                  className={`filter-btn ${typeFilter === 'other' ? 'active' : ''}`}
+                  onClick={() => setTypeFilter('other')}
+                >Other</button>
               </div>
 
               <div className="feed-list">

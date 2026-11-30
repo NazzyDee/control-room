@@ -305,7 +305,7 @@ exports.handler = async (event, _context) => {
               'Title': `New Message: ${sourceApp}`,
               'Priority': msgPriority === 'urgent' ? 'urgent' : msgPriority === 'high' ? 'high' : 'default',
               'Tags': msgPriority === 'urgent' ? 'warning,rotating_light' : 'envelope,bell',
-              'Click': 'https://controlroomadmin.netlify.app'
+              'Click': 'https://controlroomnazzydee.netlify.app'
             },
             body: `From: ${senderDisplayName}\n\n${content}`
           });
