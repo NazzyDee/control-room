@@ -3,6 +3,7 @@ import { db } from './firebase';
 import { collection, onSnapshot, query, orderBy, doc, updateDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
 import PlexTracker from './components/PlexTracker';
 import { INITIAL_CLIENTS, INITIAL_PAST_CLIENTS, parseDateStringToMidnight, formatDateDisplay, formatIsoDate, addOneMonth } from './utils/dateUtils';
+import { syncPlexSheetWithFirestore } from './services/plexSheetSync';
 import { formatCategoryLabel, filterFeedbackItems, isShuttleReportMasked } from './utils/feedbackUtils';
 import { fetchLatestF1Race } from './services/f1Service';
 import { fetchNrlData, getNrlTeamColor } from './services/nrlService';
