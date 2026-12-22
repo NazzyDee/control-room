@@ -3,7 +3,7 @@ import { db } from './firebase';
 import { collection, onSnapshot, query, orderBy, doc, updateDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
 import PlexTracker from './components/PlexTracker';
 import { INITIAL_CLIENTS, INITIAL_PAST_CLIENTS, parseDateStringToMidnight, formatDateDisplay, formatIsoDate, addOneMonth } from './utils/dateUtils';
-import { syncPlexSheetWithFirestore } from './services/plexSheetSync';
+import { formatCategoryLabel, filterFeedbackItems, isShuttleReportMasked } from './utils/feedbackUtils';
 import { fetchLatestF1Race } from './services/f1Service';
 import { fetchNrlData, getNrlTeamColor } from './services/nrlService';
 import { 
@@ -24,6 +24,7 @@ const APPS = [
   '📢 Dispatch Center',
   'Plex Tracker',
   '📦 All Messages',
+  'ShuttleSocial',
   'PlexMePlease', 
   'Your Journey Your Tools', 
   'Your Journey Your Tools (Website)', 
@@ -34,6 +35,7 @@ const APPS = [
 
 const TARGET_APPS_LIST = [
   'All Apps',
+  'ShuttleSocial',
   'PlexMePlease',
   'Your Journey Your Tools',
   'Your Journey Your Tools (Website)',
@@ -810,58 +812,17 @@ function App() {
   }, [feedbackData]);
 
   // Filtered Feedback Feed
-  const filteredData = useMemo(() => {
-    let data = feedbackData;
-    
-    // 1. Filter by App Tab
-    if (activeTab !== '📦 All Messages' && activeTab !== 'All Apps' && activeTab !== '📢 Dispatch Center' && activeTab !== 'EpisodeFeed' && activeTab !== '🏁 Feeds & F1' && activeTab !== '🏆 Feeds & Sports' && activeTab !== 'Plex Tracker' && activeTab !== '⚡ Action Center') {
-      data = data.filter(item => item.app === activeTab);
-    }
- 
-    // 2. Filter by Status
-    if (activeFilter !== 'all') {
-      if (activeFilter === 'unresolved_bugs') {
-        data = data.filter(item => (item.type === 'bug' || item.type === 'streaming_issue') && item.status !== 'resolved');
-      } else if (activeFilter === 'new_today') {
-        data = data.filter(i => {
-          if (!i.createdAt) return false;
-          const date = i.createdAt?.toDate ? i.createdAt.toDate() : new Date(i.createdAt);
-          const today = new Date();
-          return date.getDate() === today.getDate() && 
-                 date.getMonth() === today.getMonth() && 
-                 date.getFullYear() === today.getFullYear();
-        });
-      } else {
-        data = data.filter(item => (item.status || 'unresolved') === activeFilter);
-      }
-    }
-
-    // 2b. Filter by Type
-    if (typeFilter !== 'all') {
-      if (typeFilter === 'other') {
-        const knownTypes = ['bug', 'streaming_issue', 'feature_request', 'support'];
-        data = data.filter(item => !knownTypes.includes((item.type || '').toLowerCase()));
-      } else {
-        data = data.filter(item => (item.type || '').toLowerCase() === typeFilter);
-      }
-    }
-
-    // 3. Filter by Search Query
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
-      data = data.filter(item => 
-        (item.app && item.app.toLowerCase().includes(q)) ||
-        (item.message && item.message.toLowerCase().includes(q)) ||
-        (item.user && item.user.toLowerCase().includes(q)) ||
-        (item.type && item.type.toLowerCase().includes(q)) ||
-        (item.status && item.status.toLowerCase().includes(q)) ||
-        (item.priority && item.priority.toLowerCase().includes(q)) ||
-        (item.id && item.id.toLowerCase().includes(q))
-      );
-    }
-    
-    return data;
-  }, [activeFilter, typeFilter, activeTab, feedbackData, searchQuery]);
+  const filteredData = useMemo(
+    () =>
+      filterFeedbackItems(feedbackData, {
+        activeTab,
+        activeFilter,
+        typeFilter,
+        searchQuery,
+        isAdminAuthenticated,
+      }),
+    [activeFilter, typeFilter, activeTab, feedbackData, searchQuery, isAdminAuthenticated]
+  );
 
   // Stats derived from live data
   const stats = useMemo(() => {
@@ -1194,6 +1155,8 @@ function App() {
       case 'bug': return '🐛';
       case 'streaming_issue': return '📶';
       case 'feature_request': return '✨';
+      case 'venue_approval': return '🏟️';
+      case 'general': return '💬';
       case 'support': return '🔧';
       case 'poll_vote':
       case 'poll': return '📊';
@@ -2768,6 +2731,10 @@ function App() {
                     className={`filter-btn ${activeFilter === 'resolved' ? 'active' : ''}`}
                     onClick={() => setActiveFilter('resolved')}
                   >Resolved</button>
+                  <button 
+                    className={`filter-btn ${activeFilter === 'closed' ? 'active' : ''}`}
+                    onClick={() => setActiveFilter('closed')}
+                  >Closed</button>
                 </div>
               </div>
 
@@ -2776,6 +2743,14 @@ function App() {
                   className={`filter-btn ${typeFilter === 'all' ? 'active' : ''}`}
                   onClick={() => setTypeFilter('all')}
                 >All Types</button>
+                <button
+                  className={`filter-btn ${typeFilter === 'venue_approval' ? 'active' : ''}`}
+                  onClick={() => setTypeFilter('venue_approval')}
+                >Venue Approval</button>
+                <button
+                  className={`filter-btn ${typeFilter === 'general' ? 'active' : ''}`}
+                  onClick={() => setTypeFilter('general')}
+                >General</button>
                 <button
                   className={`filter-btn ${typeFilter === 'bug' ? 'active' : ''}`}
                   onClick={() => setTypeFilter('bug')}
@@ -2822,6 +2797,7 @@ function App() {
                           <div className="item-meta">
                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                               <span className="app-name">{item.app || 'Unknown App'}</span>
+                              <span className="badge badge-neutral">{formatCategoryLabel(item.type)}</span>
                               {item.type === 'streaming_issue' && (
                                 <span className="badge badge-warning">📶 Streaming Issue</span>
                               )}
@@ -2845,7 +2821,18 @@ function App() {
                             </span>
                           </div>
 
-                          <p className="item-message">{item.message}</p>
+                          {isShuttleReportMasked(item, isAdminAuthenticated) ? (
+                            <p className="item-message" style={{ color: 'var(--text-muted)', fontStyle: 'italic' }}>
+                              🔒 Admin Mode required to view ShuttleSocial report details and contact info.
+                            </p>
+                          ) : (
+                            <>
+                              {(item.title || item.subject) && (
+                                <p style={{ fontWeight: 700, marginBottom: '4px' }}>{item.title || item.subject}</p>
+                              )}
+                              <p className="item-message">{item.message}</p>
+                            </>
+                          )}
 
                           {item.imageUrl && (
                             <div style={{ marginTop: '0.45rem', marginBottom: '0.45rem' }}>
@@ -2864,7 +2851,10 @@ function App() {
                           )}
 
                           <div className="item-footer">
-                            <span className="user-email">👤 {item.user || item.sender || 'Anonymous'}</span>
+                            <span className="user-email">
+                              👤 {isShuttleReportMasked(item, isAdminAuthenticated) ? 'Protected (Admin Only)' : (item.user || item.sender || 'Anonymous')}
+                              {!isShuttleReportMasked(item, isAdminAuthenticated) && item.email ? ` · ${item.email}` : ''}
+                            </span>
                             <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                               <span className={`badge ${getStatusBadgeClass(item.status || 'unresolved')}`}>
                                 {(item.status || 'unresolved').replace('_', ' ')}
@@ -3111,11 +3101,14 @@ function App() {
 
               <div className="detail-group">
                 <label>Reported By / User</label>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <p>{selectedItem.user || selectedItem.sender || 'Anonymous'}</p>
-                  {selectedItem.user && selectedItem.user.includes('@') && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <p>{isShuttleReportMasked(selectedItem, isAdminAuthenticated) ? 'Protected (Admin Only)' : (selectedItem.user || selectedItem.sender || 'Anonymous')}</p>
+                  {!isShuttleReportMasked(selectedItem, isAdminAuthenticated) && selectedItem.email && (
+                    <span style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>({selectedItem.email})</span>
+                  )}
+                  {!isShuttleReportMasked(selectedItem, isAdminAuthenticated) && (selectedItem.email || (selectedItem.user && selectedItem.user.includes('@'))) && (
                     <a 
-                      href={`mailto:${selectedItem.user}?subject=Regarding your ${selectedItem.app || 'Control Room'} feedback&body=Hi,\n\nRegarding your message: "${selectedItem.message}"\n\n`} 
+                      href={`mailto:${selectedItem.email || selectedItem.user}?subject=Regarding your ${selectedItem.app || 'Control Room'} feedback`} 
                       className="email-direct-btn"
                       title="Send Direct Email"
                     >
@@ -3124,6 +3117,24 @@ function App() {
                   )}
                 </div>
               </div>
+
+              {!isShuttleReportMasked(selectedItem, isAdminAuthenticated) && (selectedItem.title || selectedItem.subject) && (
+                <div className="detail-group">
+                  <label>Subject / Category</label>
+                  <p><strong>{selectedItem.title || selectedItem.subject}</strong> · {formatCategoryLabel(selectedItem.type)}</p>
+                </div>
+              )}
+
+              {!isShuttleReportMasked(selectedItem, isAdminAuthenticated) && selectedItem.context && (
+                <div className="detail-group">
+                  <label>App Context</label>
+                  <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+                    {selectedItem.context.page ? `Page: ${selectedItem.context.page} ` : ''}
+                    {selectedItem.context.venue ? `· Venue: ${selectedItem.context.venue} ` : ''}
+                    {selectedItem.context.appVersion ? `· Version: ${selectedItem.context.appVersion}` : ''}
+                  </p>
+                </div>
+              )}
 
               {/* Priority Control */}
               <div className="detail-group">
@@ -3145,7 +3156,7 @@ function App() {
               <div className="detail-group">
                 <label>Ticket Status</label>
                 <div className="status-progress-group">
-                  {['unresolved', 'in_progress', 'resolved'].map(s => (
+                  {['unresolved', 'in_progress', 'resolved', 'closed'].map(s => (
                     <button 
                       key={s}
                       onClick={() => handleUpdateStatus(selectedItem, s)}
@@ -3211,7 +3222,9 @@ function App() {
               <div className="detail-group full-width">
                 <label>Original User Message</label>
                 <div className="message-box highlighted">
-                  {selectedItem.message}
+                  {isShuttleReportMasked(selectedItem, isAdminAuthenticated)
+                    ? '🔒 Unlock Admin Mode (Entrance) to view ShuttleSocial message content and contact details.'
+                    : selectedItem.message}
                 </div>
               </div>
 

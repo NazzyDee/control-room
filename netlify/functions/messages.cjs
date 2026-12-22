@@ -1,5 +1,22 @@
 const { initializeApp, getApps, cert } = require('firebase-admin/app');
 const { getFirestore } = require('firebase-admin/firestore');
+const { ALLOWED_STATUSES, validateCreatePayload } = require('./messagesValidation.cjs');
+
+const RATE_WINDOW_MS = 10 * 60 * 1000;
+const RATE_MAX_REQUESTS = 20;
+const rateBuckets = new Map();
+
+function isRateLimited(key, now = Date.now()) {
+  const existing = rateBuckets.get(key) || [];
+  const fresh = existing.filter((ts) => now - ts < RATE_WINDOW_MS);
+  if (fresh.length >= RATE_MAX_REQUESTS) {
+    rateBuckets.set(key, fresh);
+    return true;
+  }
+  fresh.push(now);
+  rateBuckets.set(key, fresh);
+  return false;
+}
 
 // Initialize Firebase Admin
 let app;
@@ -63,7 +80,7 @@ function formatTimestamp(val) {
 const headers = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'Content-Type, x-api-key, Authorization',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
   'Content-Type': 'application/json'
 };
 
@@ -260,39 +277,28 @@ exports.handler = async (event, _context) => {
 
       // Action: CREATE (Submit a new message/ticket and dispatch phone push notification)
       if (action === 'create') {
-        const { 
-          app: sourceApp = 'Control Room', 
-          user: senderUser, 
-          sender: senderName,
-          email, 
-          message: content, 
-          title: msgTitle, 
-          priority: msgPriority = 'normal', 
-          type = 'feedback' 
-        } = body;
-
-        if (!content || typeof content !== 'string' || !content.trim()) {
+        const clientIp =
+          event.headers['x-nf-client-connection-ip'] ||
+          (event.headers['x-forwarded-for'] || '').split(',')[0].trim() ||
+          'unknown';
+        if (isRateLimited(`ip:${clientIp}`)) {
           return {
-            statusCode: 400,
+            statusCode: 429,
             headers,
-            body: JSON.stringify({ error: 'Missing or empty "message" content' })
+            body: JSON.stringify({ error: 'Rate limit exceeded. Please try again later.' })
           };
         }
 
-        const senderDisplayName = senderName || senderUser || email || 'Anonymous';
-        const newDoc = {
-          app: sourceApp,
-          user: senderDisplayName,
-          email: email || '',
-          title: msgTitle || (content.length > 60 ? content.slice(0, 57) + '...' : content),
-          message: content.trim(),
-          priority: msgPriority,
-          status: 'unresolved',
-          type: type,
-          createdAt: new Date(),
-          thread: []
-        };
+        const validation = validateCreatePayload(body);
+        if (!validation.ok) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ error: validation.error })
+          };
+        }
 
+        const newDoc = validation.doc;
         const addedRef = await db.collection('feedback').add(newDoc);
 
         // Send instant ntfy push notification to phone
@@ -302,12 +308,12 @@ exports.handler = async (event, _context) => {
           await fetch(`${ntfyServer}/${ntfyTopic}`, {
             method: 'POST',
             headers: {
-              'Title': `New Message: ${sourceApp}`,
-              'Priority': msgPriority === 'urgent' ? 'urgent' : msgPriority === 'high' ? 'high' : 'default',
-              'Tags': msgPriority === 'urgent' ? 'warning,rotating_light' : 'envelope,bell',
+              'Title': `New Message: ${newDoc.app}`,
+              'Priority': newDoc.priority === 'urgent' ? 'urgent' : newDoc.priority === 'high' ? 'high' : 'default',
+              'Tags': newDoc.priority === 'urgent' ? 'warning,rotating_light' : 'envelope,bell',
               'Click': 'https://controlroomnazzydee.netlify.app'
             },
-            body: `From: ${senderDisplayName}\n\n${content}`
+            body: `From: ${newDoc.user}\nSubject: ${newDoc.title}\n\n${newDoc.message}`
           });
         } catch (pushErr) {
           console.warn('Failed to send ntfy push notification on create:', pushErr.message);
@@ -319,6 +325,7 @@ exports.handler = async (event, _context) => {
           body: JSON.stringify({
             success: true,
             message_id: addedRef.id,
+            reference_id: addedRef.id,
             action: 'create',
             message: { id: addedRef.id, ...newDoc }
           })
@@ -423,7 +430,20 @@ exports.handler = async (event, _context) => {
           updatedAt: new Date()
         };
 
-        if (status) updatePayload.status = status;
+        if (status) {
+          const normalizedStatus = String(status).trim().toLowerCase();
+          if (!ALLOWED_STATUSES.has(normalizedStatus)) {
+            return {
+              statusCode: 400,
+              headers,
+              body: JSON.stringify({ error: `Invalid status "${status}". Allowed: unresolved, in_progress, resolved, closed` })
+            };
+          }
+          updatePayload.status = normalizedStatus;
+          if (normalizedStatus === 'resolved' || normalizedStatus === 'closed') {
+            updatePayload.resolvedAt = new Date();
+          }
+        }
         if (priority) updatePayload.priority = priority;
         if (notes !== undefined) updatePayload.resolutionNotes = notes;
 
@@ -437,6 +457,20 @@ exports.handler = async (event, _context) => {
             message_id: message_id,
             action: 'update',
             ...updatePayload
+          })
+        };
+      }
+
+      // Action: DELETE (Admin cleanup)
+      if (action === 'delete') {
+        await docRef.delete();
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({
+            success: true,
+            message_id: message_id,
+            action: 'delete'
           })
         };
       }
